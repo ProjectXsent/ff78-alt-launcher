@@ -2,6 +2,10 @@
 
 An alternative GUI launcher written in C++ for FF7 and FF8 2013 Steam version.
 
+<img width="652" height="482" alt="image" src="https://github.com/user-attachments/assets/7fa6ad21-7f88-4555-826c-44bedf7c0c0f" />
+
+<img width="652" height="482" alt="image" src="https://github.com/user-attachments/assets/aba957e9-0796-4e23-baf9-130bcb02c26a" />
+
 ## Requirements
 
 - Microsoft Visual Studio
