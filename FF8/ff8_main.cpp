@@ -593,7 +593,7 @@ static wstring RunGame() {
                 bool ok = Send(l, 12, Str(L"lang-" + g_cfg.lang)) && Send(l, 14, GameText()) &&
                           Send(l, 15, ButtonCodes(in)) && Send(l, 9, Str(save)) && Send(l, 10, Str(doc)) &&
                           Send(l, 11, Str(g_dir)) && Send(l, 13, NoAchievementText()) &&
-                          Send(l, 17, Str(L"FF8 Alt Launcher v0.0.1")) && Send(l, 21) &&
+                          Send(l, 17, Str(L"FF8 Alt Launcher v0.1.0")) && Send(l, 21) &&
                           Send(l, 23, pause) && Send(l, 24);
                 if (!ok) {
                     err = L"The game stopped responding during startup.";
