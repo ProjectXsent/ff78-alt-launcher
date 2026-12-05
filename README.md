@@ -17,3 +17,7 @@ An alternative GUI launcher written in C++ for FF7 and FF8 2013 Steam version.
 3. Start the game from Steam.
 
 Optional: You can put a customized `launcher_bg.png` (650x450) next to the exe as the launcher's background.
+
+## Credits
+
+Inspired from [FF78Launcher](https://github.com/julianxhokaxhiu/FF78Launcher).
