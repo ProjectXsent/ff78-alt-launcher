@@ -624,9 +624,7 @@ static DWORD WINAPI GameThread(LPVOID) {
 // ----- Chocobo World -----
 static bool g_chocobo;
 static DWORD WINAPI ChocoboThread(LPVOID) {
-    wstring code = g_cfg.lang;
-    CharUpperBuffW(&code[0], (DWORD)code.size());
-    wstring exe = g_dir + L"\\Chocobo_" + code + L".exe";
+    wstring exe = g_dir + (g_cfg.lang == L"en" ? L"\\Chocobo_EN.exe" : L"\\Chocobo_FR_IT_DE_ES.exe");
     if (!Exists(exe)) exe = g_dir + L"\\Chocobo_EN.exe";      // fall back to the English one
     g_error.clear();
     if (!Exists(exe)) {
