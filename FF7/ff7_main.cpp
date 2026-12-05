@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -41,15 +42,15 @@ using std::wstring;
 
 enum { ID_PLAY = 100, ID_SETTINGS, ID_QUIT, ID_CONTROLS,
        ID_LANG = 200, ID_FULL, ID_RES, ID_ASPECT, ID_LINEAR, ID_ORIGINAL,
-       ID_SFX, ID_MUSIC, ID_SAVEDIR, ID_REFRESH };
+       ID_SAVEDIR };
 #define WM_GAME_DONE (WM_APP + 1)
 
 static const wchar_t* LANGS[] = { L"en", L"fr", L"de", L"es" };
-static const wchar_t* LANG_NAMES[] = { L"English", L"Français", L"Deutsch", L"Español" };
+static const wchar_t* LANG_NAMES[] = { L"English", L"Fran?ais", L"Deutsch", L"Espa?ol" };
 
 struct Config {
     wstring lang, saveDir;
-    int width, height, refresh, fullscreen, aspect, linear, original, sfx, music, skipPrompt, returnAfterGame;
+    int width, height, refresh, fullscreen, aspect, linear, original, skipPrompt, returnAfterGame;
 };
 
 static HINSTANCE g_inst;
@@ -125,37 +126,50 @@ static wstring IniStr(const wchar_t* k, const wchar_t* def) {
 }
 static void IniSet(const wchar_t* k, const wstring& v) { WritePrivateProfileStringW(L"Launcher", k, v.c_str(), g_ini.c_str()); }
 static void IniSet(const wchar_t* k, int v) { IniSet(k, std::to_wstring(v)); }
-static int Clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// Video settings
+static uint32_t g_videoKept = 1;
+static void LoadVideoCfg() {
+    uint32_t v[8];
+    bool ok = false;
+    wstring path = DocDir() + L"\\ff7video.cfg";
+    if (FileSize(path) == sizeof(v)) {
+        FILE* f = _wfopen(path.c_str(), L"rb");
+        if (f) { ok = fread(v, 4, 8, f) == 8; fclose(f); }
+    }
+    if (ok) {
+        for (int i = 0; i < 8; i++) v[i] = _byteswap_ulong(v[i]);
+        g_cfg.width = (int)v[0];
+        g_cfg.height = (int)v[1];
+        g_cfg.refresh = (int)v[2];
+        g_cfg.fullscreen = v[3] != 0;
+        g_videoKept = v[4];
+        g_cfg.aspect = v[5] != 0;
+        g_cfg.linear = v[6] != 0;
+        g_cfg.original = v[7] != 0;
+    } else {    // no usable cfg yet: take over values from an older ini once
+        g_cfg.width = IniInt(L"Width", 0);
+        g_cfg.height = IniInt(L"Height", 0);
+        g_cfg.refresh = IniInt(L"RefreshRate", 0);
+        g_cfg.fullscreen = IniInt(L"Fullscreen", 0);
+        g_cfg.aspect = IniInt(L"KeepAspectRatio", 1);
+        g_cfg.linear = IniInt(L"LinearFiltering", 0);
+        g_cfg.original = IniInt(L"OriginalMode", 0);
+    }
+}
 
 static void LoadConfig() {
     g_cfg.lang = IniStr(L"Language", L"en");
     g_cfg.skipPrompt = IniInt(L"SkipKeyboardPrompt", 1);
     g_cfg.returnAfterGame = IniInt(L"ReturnToLauncher", 1);
     g_cfg.saveDir = IniStr(L"SaveDir", L"");
-    g_cfg.width = IniInt(L"Width", 0);
-    g_cfg.height = IniInt(L"Height", 0);
-    g_cfg.refresh = IniInt(L"RefreshRate", 0);
-    g_cfg.fullscreen = IniInt(L"Fullscreen", 0);
-    g_cfg.aspect = IniInt(L"KeepAspectRatio", 1);
-    g_cfg.linear = IniInt(L"LinearFiltering", 0);
-    g_cfg.original = IniInt(L"OriginalMode", 0);
-    g_cfg.sfx = Clamp(IniInt(L"SfxVolume", 100), 0, 100);
-    g_cfg.music = Clamp(IniInt(L"MusicVolume", 100), 0, 100);
+    LoadVideoCfg();
 }
 static void SaveConfig() {
     IniSet(L"Language", g_cfg.lang);
     IniSet(L"SkipKeyboardPrompt", g_cfg.skipPrompt);
     IniSet(L"ReturnToLauncher", g_cfg.returnAfterGame);
     IniSet(L"SaveDir", g_cfg.saveDir);
-    IniSet(L"Width", g_cfg.width);
-    IniSet(L"Height", g_cfg.height);
-    IniSet(L"RefreshRate", g_cfg.refresh);
-    IniSet(L"Fullscreen", g_cfg.fullscreen);
-    IniSet(L"KeepAspectRatio", g_cfg.aspect);
-    IniSet(L"LinearFiltering", g_cfg.linear);
-    IniSet(L"OriginalMode", g_cfg.original);
-    IniSet(L"SfxVolume", g_cfg.sfx);
-    IniSet(L"MusicVolume", g_cfg.music);
 }
 
 static bool WriteDwords(const wstring& path, const uint32_t* v, size_t n) {
@@ -176,16 +190,13 @@ static bool WriteGameConfigs() {
         h = g_cfg.fullscreen ? dm.dmPelsHeight : 480;
     }
     if (!r) r = g_cfg.fullscreen ? dm.dmDisplayFrequency : 60;
-    uint32_t video[8] = { w, h, r, (uint32_t)g_cfg.fullscreen, 0, (uint32_t)g_cfg.aspect,
+    uint32_t video[8] = { w, h, r, (uint32_t)g_cfg.fullscreen, g_videoKept, (uint32_t)g_cfg.aspect,
                           (uint32_t)g_cfg.linear, (uint32_t)g_cfg.original };
     for (int i = 0; i < 8; i++) video[i] = _byteswap_ulong(video[i]);   // big-endian
-    uint32_t sound[2] = { (uint32_t)g_cfg.sfx, (uint32_t)g_cfg.music }; // little-endian
-    return WriteDwords(doc + L"\\ff7video.cfg", video, 8) && WriteDwords(doc + L"\\ff7sound.cfg", sound, 2);
+    return WriteDwords(doc + L"\\ff7video.cfg", video, 8);
 }
 
 // ----- Controls (ff7input.cfg) -----
-// 301 bytes: 1 header byte, then 75 little-endian dwords. The slot numbers below were
-// read out of the original FF7_Launcher.exe. Slots not listed here are never changed.
 static const int CFG_SIZE = 301;
 static const int ACTIONS = 14;
 static const wchar_t* ACTION_NAMES[ACTIONS] = { L"OK", L"Cancel", L"Menu", L"Switch", L"Page Up", L"Page Down",
@@ -361,7 +372,7 @@ struct Link {
 };
 
 // ----- Keyboard Prompt Bypass -----
-// The stock AF3DN.P keeps a one-time flag byte (initially 1) that makes it show a keyboard
+// The AF3DN.P keeps a one-time flag byte (initially 1) that makes it show a keyboard
 // prompt. Clearing it in the running game equals the one-byte file patch, without touching
 // the file. The flag is located by the code that uses it:
 //   cmp [flag],bl / je / cmp [mode],edi / jne / push 48h / mov [flag],bl
@@ -445,7 +456,7 @@ static wstring RunGame() {
     Link l = {};
     wstring err;
     if (!ffnx) {
-        if (!WriteGameConfigs()) return L"Could not write ff7video.cfg / ff7sound.cfg in:\n" + DocDir();
+        if (!WriteGameConfigs()) return L"Could not write ff7video.cfg in:\n" + DocDir();
         l.mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x20000, L"ff7_sharedMemoryWithLauncher");
         if (!l.mapping || GetLastError() == ERROR_ALREADY_EXISTS) {
             if (l.mapping) CloseHandle(l.mapping);
@@ -532,7 +543,26 @@ static HWND Add(HWND p, const wchar_t* cls, const wchar_t* text, DWORD style, in
 static void AddCheck(HWND p, const wchar_t* text, int y, int id, int value) {
     Button_SetCheck(Add(p, L"BUTTON", text, BS_AUTOCHECKBOX | WS_TABSTOP, 130, y, 260, 22, id), value ? BST_CHECKED : BST_UNCHECKED);
 }
-static std::vector<std::pair<int, int>> g_modes;
+// Shortens a save folder for display; the full path is kept separately in g_saveDirs.
+static std::vector<wstring> g_saveDirs;
+static wstring ShortPath(const wstring& p) {
+    wstring doc = DocDir();
+    const wstring* bases[2] = { &g_dir, &doc };
+    const wchar_t* names[2] = { L"Game folder", L"Documents\\..." };
+    for (int i = 0; i < 2; i++) {
+        const wstring& b = *bases[i];
+        if (p.size() > b.size() && _wcsnicmp(p.c_str(), b.c_str(), b.size()) == 0 && p[b.size()] == L'\\')
+            return names[i] + p.substr(b.size());
+    }
+    return p;
+}
+
+struct Mode {
+    int w, h, hz;
+    bool operator==(const Mode& o) const { return w == o.w && h == o.h && hz == o.hz; }
+    bool operator<(const Mode& o) const { return w != o.w ? w < o.w : h != o.h ? h < o.h : hz < o.hz; }
+};
+static std::vector<Mode> g_modes;       // index 0 is "Automatic"; the rest match the combo box rows
 
 static void BuildSettings(HWND w) {
     Add(w, L"STATIC", L"Language", 0, 20, 23, 100, 20, 0);
@@ -544,46 +574,45 @@ static void BuildSettings(HWND w) {
         if (g_cfg.lang == LANGS[i]) ComboBox_SetCurSel(lang, n);
     }
 
-    Add(w, L"STATIC", L"Resolution", 0, 20, 58, 100, 20, 0);
-    HWND res = Add(w, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 130, 55, 260, 250, ID_RES);
-    g_modes.clear();
-    g_modes.push_back(std::make_pair(0, 0));
-    ComboBox_AddString(res, L"Automatic");
-    ComboBox_SetCurSel(res, 0);
+    Add(w, L"STATIC", L"Save folder", 0, 20, 58, 100, 20, 0);
+    HWND save = Add(w, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 130, 55, 260, 200, ID_SAVEDIR);
+    ComboBox_AddString(save, L"Automatic (newest save)");
+    ComboBox_SetCurSel(save, 0);
+    g_saveDirs = SaveDirs();
+    for (size_t i = 0; i < g_saveDirs.size(); i++) {
+        int n = ComboBox_AddString(save, ShortPath(g_saveDirs[i]).c_str());
+        ComboBox_SetItemData(save, n, i);
+        if (g_saveDirs[i] == g_cfg.saveDir) ComboBox_SetCurSel(save, n);
+    }
+
+    // Resolution and refresh rate
+    Add(w, L"STATIC", L"Display mode", 0, 20, 93, 100, 20, 0);
+    HWND res = Add(w, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 130, 90, 260, 250, ID_RES);
+    std::vector<Mode> modes;
     DEVMODEW dm = {};
     dm.dmSize = sizeof(dm);
     for (DWORD i = 0; EnumDisplaySettingsW(NULL, i, &dm); i++) {
-        std::pair<int, int> m((int)dm.dmPelsWidth, (int)dm.dmPelsHeight);
-        bool seen = false;
-        for (size_t k = 0; k < g_modes.size(); k++) seen = seen || g_modes[k] == m;
-        if (seen || m.first < 640) continue;
-        g_modes.push_back(m);
-        int n = ComboBox_AddString(res, (std::to_wstring(m.first) + L" x " + std::to_wstring(m.second)).c_str());
-        if (m.first == g_cfg.width && m.second == g_cfg.height) ComboBox_SetCurSel(res, n);
+        Mode m = { (int)dm.dmPelsWidth, (int)dm.dmPelsHeight, (int)dm.dmDisplayFrequency };
+        if (m.w < 640 || m.hz <= 1) continue;                   // 0 and 1 mean "hardware default"
+        if (std::find(modes.begin(), modes.end(), m) == modes.end()) modes.push_back(m);
     }
+    // Keep a value saved in the ini even if the display does not list it (also covers an
+    // older ini that has a resolution but no refresh rate).
+    Mode cur = { g_cfg.width, g_cfg.height, g_cfg.refresh };
+    if ((cur.w || cur.h) && std::find(modes.begin(), modes.end(), cur) == modes.end()) modes.push_back(cur);
+    std::sort(modes.begin(), modes.end());
 
-    Add(w, L"STATIC", L"Refresh rate", 0, 20, 93, 100, 20, 0);
-    HWND rate = Add(w, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 130, 90, 260, 250, ID_REFRESH);
-    std::vector<int> rates;
-    if (g_cfg.refresh > 1) rates.push_back(g_cfg.refresh);      // keep a value typed into the ini
-    dm = DEVMODEW();
-    dm.dmSize = sizeof(dm);
-    for (DWORD i = 0; EnumDisplaySettingsW(NULL, i, &dm); i++) {
-        int hz = (int)dm.dmDisplayFrequency;
-        bool seen = hz <= 1;                                    // 0 and 1 mean "hardware default"
-        for (size_t k = 0; k < rates.size(); k++) seen = seen || rates[k] == hz;
-        if (!seen) rates.push_back(hz);
-    }
-    for (size_t i = 1; i < rates.size(); i++)                   // ascending order
-        for (size_t k = i; k > 0 && rates[k] < rates[k - 1]; k--) {
-            int t = rates[k]; rates[k] = rates[k - 1]; rates[k - 1] = t;
-        }
-    ComboBox_SetItemData(rate, ComboBox_AddString(rate, L"Automatic"), 0);
-    ComboBox_SetCurSel(rate, 0);
-    for (size_t i = 0; i < rates.size(); i++) {
-        int n = ComboBox_AddString(rate, (std::to_wstring(rates[i]) + L" Hz").c_str());
-        ComboBox_SetItemData(rate, n, rates[i]);
-        if (rates[i] == g_cfg.refresh) ComboBox_SetCurSel(rate, n);
+    g_modes.clear();
+    Mode automatic = { 0, 0, 0 };
+    g_modes.push_back(automatic);
+    ComboBox_AddString(res, L"Automatic");
+    ComboBox_SetCurSel(res, 0);
+    for (size_t i = 0; i < modes.size(); i++) {
+        g_modes.push_back(modes[i]);
+        wstring label = std::to_wstring(modes[i].w) + L" x " + std::to_wstring(modes[i].h);
+        if (modes[i].hz > 1) label += L" @ " + std::to_wstring(modes[i].hz) + L" Hz";
+        int n = ComboBox_AddString(res, label.c_str());
+        if (modes[i] == cur) ComboBox_SetCurSel(res, n);
     }
 
     AddCheck(w, L"Fullscreen", 125, ID_FULL, g_cfg.fullscreen);
@@ -591,58 +620,43 @@ static void BuildSettings(HWND w) {
     AddCheck(w, L"Linear filtering", 175, ID_LINEAR, g_cfg.linear);
     AddCheck(w, L"Original graphics mode", 200, ID_ORIGINAL, g_cfg.original);
 
-    const wchar_t* names[2] = { L"SFX volume", L"Music volume" };
-    for (int i = 0; i < 2; i++) {
-        int y = 235 + i * 40;
-        Add(w, L"STATIC", names[i], 0, 20, y + 5, 100, 20, 0);
-        HWND t = Add(w, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 125, y, 270, 30, ID_SFX + i);
-        SendMessageW(t, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
-        SendMessageW(t, TBM_SETPOS, TRUE, i ? g_cfg.music : g_cfg.sfx);
-    }
-
-    Add(w, L"STATIC", L"Save folder", 0, 20, 323, 100, 20, 0);
-    HWND save = Add(w, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 130, 320, 260, 200, ID_SAVEDIR);
-    SendMessageW(save, CB_SETDROPPEDWIDTH, 560, 0);
-    ComboBox_AddString(save, L"Automatic (newest save)");
-    ComboBox_SetCurSel(save, 0);
-    std::vector<wstring> dirs = SaveDirs();
-    for (size_t i = 0; i < dirs.size(); i++) {
-        int n = ComboBox_AddString(save, dirs[i].c_str());
-        if (dirs[i] == g_cfg.saveDir) ComboBox_SetCurSel(save, n);
-    }
-
-    Add(w, L"BUTTON", L"OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 205, 370, 90, 30, IDOK);
-    Add(w, L"BUTTON", L"Cancel", WS_TABSTOP, 300, 370, 90, 30, IDCANCEL);
+    Add(w, L"BUTTON", L"OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 205, 245, 90, 30, IDOK);
+    Add(w, L"BUTTON", L"Cancel", WS_TABSTOP, 300, 245, 90, 30, IDCANCEL);
 }
 
-static void ApplySettings(HWND w) {
+// Saves the launcher ini and immediately writes ff7video.cfg. Returns false if that file
+// could not be written, so the window can stay open and report it.
+static bool ApplySettings(HWND w) {
     HWND lang = GetDlgItem(w, ID_LANG), res = GetDlgItem(w, ID_RES), save = GetDlgItem(w, ID_SAVEDIR);
     int n = ComboBox_GetCurSel(lang);
     if (n >= 0) g_cfg.lang = LANGS[ComboBox_GetItemData(lang, n)];
     n = ComboBox_GetCurSel(res);
-    if (n >= 0) { g_cfg.width = g_modes[n].first; g_cfg.height = g_modes[n].second; }
-    n = ComboBox_GetCurSel(GetDlgItem(w, ID_REFRESH));
-    if (n >= 0) g_cfg.refresh = (int)ComboBox_GetItemData(GetDlgItem(w, ID_REFRESH), n);
+    if (n >= 0 && n < (int)g_modes.size()) {
+        g_cfg.width = g_modes[n].w;
+        g_cfg.height = g_modes[n].h;
+        g_cfg.refresh = g_modes[n].hz;
+    }
     n = ComboBox_GetCurSel(save);
-    if (n > 0) {
-        wchar_t b[1024] = {};
-        if (ComboBox_GetLBTextLen(save, n) < 1024) ComboBox_GetLBText(save, n, b);
-        g_cfg.saveDir = b;
-    } else g_cfg.saveDir.clear();
+    size_t di = n > 0 ? (size_t)ComboBox_GetItemData(save, n) : (size_t)-1;
+    if (di < g_saveDirs.size()) g_cfg.saveDir = g_saveDirs[di];     // full path, not the shortened label
+    else g_cfg.saveDir.clear();
     g_cfg.fullscreen = IsDlgButtonChecked(w, ID_FULL) == BST_CHECKED;
     g_cfg.aspect = IsDlgButtonChecked(w, ID_ASPECT) == BST_CHECKED;
     g_cfg.linear = IsDlgButtonChecked(w, ID_LINEAR) == BST_CHECKED;
     g_cfg.original = IsDlgButtonChecked(w, ID_ORIGINAL) == BST_CHECKED;
-    g_cfg.sfx = (int)SendDlgItemMessageW(w, ID_SFX, TBM_GETPOS, 0, 0);
-    g_cfg.music = (int)SendDlgItemMessageW(w, ID_MUSIC, TBM_GETPOS, 0, 0);
     SaveConfig();
+    if (!WriteGameConfigs()) {
+        MessageBoxW(w, (L"Could not write ff7video.cfg in:\n" + DocDir()).c_str(), L"FF7 Launcher", MB_ICONERROR);
+        return false;
+    }
+    return true;
 }
 
 static LRESULT CALLBACK SettingsProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_CREATE: BuildSettings(w); return 0;
     case WM_COMMAND:
-        if (LOWORD(wp) == IDOK) { ApplySettings(w); DestroyWindow(w); }
+        if (LOWORD(wp) == IDOK) { if (ApplySettings(w)) DestroyWindow(w); }
         else if (LOWORD(wp) == IDCANCEL) DestroyWindow(w);
         return 0;
     case WM_CLOSE: DestroyWindow(w); return 0;
@@ -766,7 +780,7 @@ static LRESULT CALLBACK MainProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
         if (LOWORD(wp) == ID_PLAY) Play();
         else if (LOWORD(wp) == ID_SETTINGS && !g_settings) {
-            g_settings = CreateSized(L"FF7Settings", L"Settings", WS_POPUP | WS_CAPTION | WS_SYSMENU, 410, 415, w);
+            g_settings = CreateSized(L"FF7Settings", L"Settings", WS_POPUP | WS_CAPTION | WS_SYSMENU, 410, 290, w);
             EnableWindow(w, FALSE);
             ShowWindow(g_settings, SW_SHOW);
         } else if (LOWORD(wp) == ID_CONTROLS && !g_controls) {
@@ -841,10 +855,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g_dir.erase(g_dir.find_last_of(L'\\'));
     SetCurrentDirectoryW(g_dir.c_str());
     g_ini = g_dir + L"\\FF7AltLauncher.ini";
-    LoadConfig();
 
     CoInitialize(NULL);
-    INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
+    LoadConfig();
+    INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&icc);
     Gdiplus::GdiplusStartupInput gsi;
     ULONG_PTR token = 0;
