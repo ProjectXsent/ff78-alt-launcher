@@ -19,6 +19,7 @@
 #include <gdiplus.h>
 #define DIRECTINPUT_VERSION 0x0700
 #include <dinput.h>
+#include <tlhelp32.h>
 #include <shlwapi.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -116,7 +117,7 @@ static const wchar_t* LANG_NAMES[] = { L"English", L"Fran?ais", L"Deutsch", L"Es
 
 struct Config {
     wstring lang, saveDir;
-    int width, height, refresh, fullscreen, vsync, aspect, linear, original, pause, returnAfterGame;
+    int width, height, refresh, fullscreen, vsync, aspect, linear, original, pause, skipPrompt, returnAfterGame;
 };
 
 static HINSTANCE g_inst;
@@ -229,12 +230,14 @@ static void LoadVideoCfg() {
 
 static void LoadConfig() {
     g_cfg.lang = IniStr(L"Language", L"en");
+    g_cfg.skipPrompt = IniInt(L"SkipKeyboardPrompt", 1);
     g_cfg.returnAfterGame = IniInt(L"ReturnToLauncher", 1);
     g_cfg.saveDir = IniStr(L"SaveDir", L"");
     LoadVideoCfg();
 }
 static void SaveConfig() {
     IniSet(L"Language", g_cfg.lang);
+    IniSet(L"SkipKeyboardPrompt", g_cfg.skipPrompt);
     IniSet(L"ReturnToLauncher", g_cfg.returnAfterGame);
     IniSet(L"SaveDir", g_cfg.saveDir);
 }
@@ -546,6 +549,7 @@ static Bytes NoAchievementText() {              // message 13: 45 x (id, three s
     return b;
 }
 
+// Hands one message to the game, while still acknowledging anything it sends us.
 static bool Send(Link& l, uint32_t id, const Bytes& data = Bytes()) {
     uint8_t* msg = l.view + 0x10000;
     if (data.size() > 0x10000 - 4) return false;
@@ -565,6 +569,66 @@ static wstring GameExe(const wchar_t* lang) {
     wstring code = lang;
     CharUpperBuffW(&code[0], (DWORD)code.size());
     return g_dir + L"\\FF8_" + code + L".exe";
+}
+
+// ----- Keyboard Prompt Bypass -----
+// The stock AF3DN.P keeps a one-time flag byte (initially 1) that makes it show a keyboard
+// prompt. Clearing it in the running game equals the one-byte file patch, without touching
+// the file. The flag is located by the code that uses it:
+//   cmp [flag],bl / je / cmp [mode],bl / je / mov [flag],bl
+static bool PatchPromptFlag(HANDLE process) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetProcessId(process));
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    MODULEENTRY32W me = {};
+    me.dwSize = sizeof(me);
+    BYTE* base = NULL;
+    DWORD size = 0;
+    for (BOOL more = Module32FirstW(snap, &me); more; more = Module32NextW(snap, &me)) {
+        if (_wcsicmp(me.szModule, L"AF3DN.P") == 0) {
+            base = me.modBaseAddr;
+            size = me.modBaseSize;
+            break;
+        }
+    }
+    CloseHandle(snap);
+    if (!base || size < 30) return false;
+
+    std::vector<BYTE> img(size);
+    SIZE_T got = 0;
+    if (!ReadProcessMemory(process, base, &img[0], size, &got) || got < size) return false;
+
+    static const int PAT[30] = { 0x38,0x1D,-1,-1,-1,-1, 0x0F,0x84,-1,-1,-1,-1,
+                                 0x38,0x1D,-1,-1,-1,-1, 0x0F,0x84,-1,-1,-1,-1,
+                                 0x88,0x1D,-1,-1,-1,-1 };
+    for (size_t i = 0; i + 30 <= img.size(); i++) {
+        int j = 0;
+        while (j < 30 && (PAT[j] < 0 || img[i + j] == PAT[j])) j++;
+        if (j < 30 || memcmp(&img[i + 2], &img[i + 26], 4) != 0) continue;
+
+        uint32_t flag;
+        memcpy(&flag, &img[i + 2], 4);
+        uint32_t start = (uint32_t)(uintptr_t)base;
+        if (flag < start || flag >= start + size) return false;     // not relocated yet
+
+        BYTE value = 0xFF;
+        void* address = (void*)(uintptr_t)flag;
+        if (!ReadProcessMemory(process, address, &value, 1, &got) || got != 1) return false;
+        if (value == 0) return true;
+        if (value != 1) return false;
+        BYTE zero = 0;
+        return WriteProcessMemory(process, address, &zero, 1, &got) && got == 1;
+    }
+    return false;
+}
+
+// Retries until the driver is loaded, the game exits or a minute passes.
+static DWORD WINAPI PromptBypassThread(LPVOID process) {
+    DWORD started = GetTickCount();
+    while (WaitForSingleObject((HANDLE)process, 0) == WAIT_TIMEOUT && GetTickCount() - started < 60000) {
+        if (PatchPromptFlag((HANDLE)process)) return 0;
+        Sleep(5);
+    }
+    return 1;
 }
 
 static wstring RunGame() {
@@ -600,6 +664,9 @@ static wstring RunGame() {
         } else {
             CloseHandle(pi.hThread);
             l.process = pi.hProcess;
+            HANDLE bypass = NULL;
+            if (!ffnx && g_cfg.skipPrompt)
+                bypass = CreateThread(NULL, 0, PromptBypassThread, l.process, 0, NULL);
             if (!ffnx) {
                 wstring save = ResolveSaveDir(), doc = DocDir();
                 SHCreateDirectoryExW(NULL, save.c_str(), NULL);
@@ -623,6 +690,10 @@ static wstring RunGame() {
                     ReleaseSemaphore(l.launcherDidRead, 1, NULL);
             } else {
                 WaitForSingleObject(l.process, INFINITE);
+            }
+            if (bypass) {
+                WaitForSingleObject(bypass, INFINITE);     // it stops once the game has exited
+                CloseHandle(bypass);
             }
             CloseHandle(l.process);
         }
@@ -740,7 +811,7 @@ static void BuildSettings(HWND w) {
         if (g_saveDirs[i] == g_cfg.saveDir) ComboBox_SetCurSel(save, n);
     }
 
-    // Resolution and refresh rate
+    // Resolution and refresh rate are one list: "1920 x 1080 @ 60 Hz".
     Add(w, L"STATIC", L"Display mode", 0, 20, 93, 100, 20, 0);
     HWND res = Add(w, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 130, 90, 260, 250, ID_RES);
     std::vector<Mode> modes;
