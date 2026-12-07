@@ -1,6 +1,6 @@
 # FF7 and FF8 Alt Launcher
 
-An alternative GUI launcher written in C++ for FF7 and FF8 2013 Steam version.
+An alternative GUI launcher written in C++ for FF7 and FF8 2013 Steam version. Launcher Achievements and Cloud Sync option not included.
 
 <img width="652" height="482" alt="image" src="https://github.com/user-attachments/assets/7fa6ad21-7f88-4555-826c-44bedf7c0c0f" />
 
