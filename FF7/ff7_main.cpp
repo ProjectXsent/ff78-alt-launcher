@@ -1137,6 +1137,7 @@ static void ComboClose(HWND c, int sel) {
 }
 
 static void NavTick() {
+    if (!IsWindowVisible(g_main)) return;   // launcher is hidden while the game runs
     static bool present[16];
     static DWORD lastScan, prevB, prevD, ignoreD, heldSince[4], lastFire[4];
     HWND fg = GetForegroundWindow();
