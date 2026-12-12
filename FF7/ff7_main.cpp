@@ -292,6 +292,7 @@ static wstring JoyName(uint8_t v) {
 // ----- Capture -----
 static int g_capture = -1;          // button id being captured, or -1
 static bool g_navPrimed;            // controller navigation baseline (see NavTick)
+static bool g_launching;            // true from Play until the game exits: the launcher must not read the pad
 static void UpdateNavMap();          // reloads the pad buttons used for navigation from ff7input.cfg
 static DWORD g_captureStart, g_baseButtons[16], g_baseDirs[16];
 
@@ -644,10 +645,11 @@ static void Play() {
             return;
         }
     }
+    g_launching = true;
     ShowWindow(g_main, SW_HIDE);
     HANDLE t = CreateThread(NULL, 0, GameThread, NULL, 0, NULL);
     if (t) CloseHandle(t);
-    else ShowWindow(g_main, SW_SHOW);
+    else { g_launching = false; ShowWindow(g_main, SW_SHOW); }
 }
 
 // Gives a window the focus even though this process is in the background, where a plain
@@ -1032,7 +1034,7 @@ static HWND CreateSized(const wchar_t* cls, const wchar_t* title, DWORD style, i
 }
 
 // ----- Controller Navigation -----
-// The launcher polls joyGetPosEx, so with the SDL3 winmm.dll proxy next to the exe the pad is seen
+// The launcher polls joyGetPosEx, so with the winmm.dll proxy next to the exe the pad is seen
 // here exactly as the game sees it. D-pad / left stick moves the focus, the buttons assigned to OK,
 // Cancel, Page Up and Page Down in ff7input.cfg act as confirm / back / previous tab / next tab
 // (buttons 1, 2, 5, 6 when one of them is unassigned).
@@ -1137,7 +1139,7 @@ static void ComboClose(HWND c, int sel) {
 }
 
 static void NavTick() {
-    if (!IsWindowVisible(g_main)) return;   // launcher is hidden while the game runs
+    if (g_launching) { g_navPrimed = false; return; }       // the game is starting or running: leave the pad alone
     static bool present[16];
     static DWORD lastScan, prevB, prevD, ignoreD, heldSince[4], lastFire[4];
     HWND fg = GetForegroundWindow();
@@ -1292,6 +1294,7 @@ static LRESULT CALLBACK MainProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         } else if (LOWORD(wp) == ID_QUIT || LOWORD(wp) == IDCANCEL) DestroyWindow(w);
         return 0;
     case WM_GAME_DONE:
+        g_launching = false;
         KillTimer(w, 3);
         KillTimer(w, 4);
         if (g_error.empty() && !g_cfg.returnAfterGame) DestroyWindow(w);
